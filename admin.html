@@ -244,6 +244,25 @@ body.comprador .so-lider{display:none!important}
 .eng-acesso{font-size:11px;margin-top:4px;white-space:nowrap}
 .eng-emails{display:flex;flex-direction:column;gap:5px;min-width:230px}
 .eng-emails .eng-input{min-width:0;width:100%;font-size:12px;padding:6px 9px}
+/* por obra */
+.po-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
+.po-card{cursor:pointer;transition:border-color .15s,transform .15s}
+.po-card:hover{border-color:var(--border-hover);transform:translateY(-1px)}
+.po-card.sel{border-color:var(--ui,var(--accent)) !important;box-shadow:inset 0 0 0 1px var(--ui,var(--accent))}
+.po-card.em-dia{opacity:.6}
+.po-nome{font-weight:700;font-size:14px;color:var(--text-primary)}
+.po-linha{display:flex;gap:8px;flex-wrap:wrap;font-size:12px;min-height:4px}
+.po-eng{color:var(--amber);font-weight:700}
+.po-voce{color:var(--blue);font-weight:700}
+.po-ok{color:var(--green);font-weight:600}
+.po-cnt{background:var(--bg-elevated);border:1px solid var(--border);border-radius:10px;padding:0 7px;font-size:11px;font-weight:600;color:var(--text-primary)}
+.po-mot{margin-right:4px;font-size:12px}
+.po-sec{padding:12px 18px 8px;font-weight:700;font-size:13px;color:var(--text-primary);border-top:1px solid var(--border)}
+.po-sec span{font-weight:400;font-size:11.5px;color:var(--text-muted);margin-left:6px}
+.po-sec-eng{color:var(--amber)}
+.po-sec-voce{color:var(--blue)}
+.po-ok-det summary{cursor:pointer;list-style:revert}
+.po-vazio{padding:8px 18px 14px;color:var(--text-muted);font-size:12.5px}
 .cob-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;margin-bottom:14px}
 .cob-cards a{color:inherit}
 .cob-tit{padding:14px 18px 10px;font-weight:700;font-size:14px;color:var(--text-primary)}
@@ -575,6 +594,7 @@ input::placeholder,textarea::placeholder{color:var(--text-dim)}
 <!-- ABAS -->
 <div class="tabs">
   <button class="tab active" id="tabEnvios" onclick="showTab('envios')">📦 Envios</button>
+  <button class="tab" id="tabObra" onclick="showTab('obra')">📍 Por Obra <span class="tab-badge" id="obraBadge" title="Obras com cobranças paradas com a engenharia"></span></button>
   <button class="tab" id="tabPastas" onclick="showTab('pastas')">🏗️ Obras <span class="tab-badge" id="pastasBadge" title="Obras sem caminho cadastrado"></span></button>
   <button class="tab" id="tabEng" onclick="showTab('eng')">👥 Usuários</button>
   <button class="tab" id="tabResp" onclick="showTab('resp')">💬 Respostas <span class="tab-badge" id="respBadge" title="Respostas novas dos engenheiros"></span></button>
@@ -626,6 +646,7 @@ input::placeholder,textarea::placeholder{color:var(--text-dim)}
 </div>
 
 <!-- ABA: PASTAS DAS OBRAS -->
+<div id="viewObra" style="display:none"></div>
 <div id="viewPastas" style="display:none"></div>
 <div id="viewEng" style="display:none"></div>
 <div id="viewResp" style="display:none"></div>
@@ -1993,6 +2014,7 @@ function highlight(text, search) {
 }
 
 function renderEnvios() {
+  atualizarPorObra();
   const search  = document.getElementById('searchInput').value.trim();
   const fObra   = document.getElementById('filtroObra').value;
   const fFase   = document.getElementById('filtroFase').value;
@@ -2682,11 +2704,150 @@ function gerarPDFComFiltros(envioFiltroId, obraFiltro) {
 // ============================================================
 // ABAS
 // ============================================================
+// ============================================================
+// POR OBRA — tudo de uma obra num lugar só, pendências primeiro
+// ============================================================
+let poObraSel = '', poFiltro = '';
+const PO_MOTIVOS = {
+  semOC:  { ic: '⚪', txt: 'Sem OC' },
+  ocNeg:  { ic: '🔴', txt: 'OC Negativada' },
+  apr:    { ic: '🟣', txt: 'Falta Apropriação' },
+  resp:   { ic: '💬', txt: 'Resposta do engenheiro' },
+  vinc:   { ic: '🔗', txt: 'Não vinculada' },
+  venc:   { ic: '⏰', txt: 'Vencida / vencendo' },
+};
+function poMotivos(n) {
+  const m = [];
+  if (n.faltaApropriacao) m.push('apr'); else if (n.ocNegativada) m.push('ocNeg'); else if (n.semOC) m.push('semOC');
+  if (respNovasDe(n.id)) m.push('resp');
+  if (!n.vinculado) m.push('vinc');
+  if ((!n.vinculado || pendenteNF(n)) && getVencStatus(n)) m.push('venc');
+  return m;
+}
+// onde a cobrança está: com a engenharia, com você ou resolvida
+const poGrupo = (n, m) => pendenteNF(n) ? 'eng' : (m.includes('resp') || m.includes('vinc')) ? 'voce' : 'ok';
+
+function poDados() {
+  const obras = new Map();
+  for (const e of envios) for (const n of e.nfs || []) {
+    const nome = n.obra || '(sem obra)';
+    if (!obras.has(nome)) obras.set(nome, { nome, itens: [], cont: {}, eng: 0, voce: 0, total: 0, aberto: 0 });
+    const o = obras.get(nome), m = poMotivos(n), g = poGrupo(n, m);
+    o.itens.push({ n, e, m, g });
+    m.forEach(k => o.cont[k] = (o.cont[k] || 0) + 1);
+    if (g === 'eng') o.eng++; else if (g === 'voce') o.voce++;
+    o.total += Number(n.valor || 0);
+    if (g !== 'ok') o.aberto += Number(n.valor || 0);
+  }
+  return [...obras.values()].sort((a, b) => (b.eng + b.voce > 0) - (a.eng + a.voce > 0) || b.eng - a.eng || b.voce - a.voce || a.nome.localeCompare(b.nome, 'pt-BR'));
+}
+
+function atualizarPorObra() {
+  const v = document.getElementById('viewObra');
+  const b = document.getElementById('obraBadge');
+  if (b) b.textContent = poDados().filter(o => o.eng).length || '';
+  if (v && v.style.display !== 'none') renderPorObra();
+}
+
+function poSelecionar(nome) { poObraSel = poObraSel === nome ? '' : nome; poFiltro = ''; renderPorObra(); if (poObraSel) setTimeout(() => document.getElementById('poDetalhe')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 30); }
+function poFiltrar(k) { poFiltro = poFiltro === k ? '' : k; renderPorObra(); }
+
+function poLinha(x) {
+  const { n, e, m } = x;
+  const vs = getVencStatus(n);
+  const venCls = vs === 'vencido' ? 'ven-vencido' : vs === 'alerta' ? 'ven-alerta' : '';
+  const motivos = m.filter(k => !['semOC', 'ocNeg', 'apr'].includes(k))
+    .map(k => k === 'resp' ? `<span class="po-mot" onclick="irParaRespostas(${escHtml(JSON.stringify(n.obra || ''))})" style="cursor:pointer" title="Ver resposta">💬 ${respNovasDe(n.id)}</span>` : `<span class="po-mot" title="${PO_MOTIVOS[k].txt}">${PO_MOTIVOS[k].ic}</span>`).join('');
+  return `<tr class="${n.vinculado ? 'linked-row' : ''}">
+    <td class="check-cell" style="text-align:center"><input type="checkbox" class="link-check" title="Marcar como já vinculado no sistema" ${n.vinculado ? 'checked' : ''} onchange="toggleVinculado('${e.id}','${n.id}')"></td>
+    <td style="white-space:nowrap">${fmtDateLabel(e.data)}</td>
+    <td><strong>${escHtml(n.numero || '—')}</strong></td>
+    <td>${ocBadge(n) || '—'}${prazoAdm(n, e)}</td>
+    <td>${faseBadge(n.fase)}</td>
+    <td>${escHtml(n.fornecedor || '—')}</td>
+    <td>${escHtml((n.tipoDoc || 'NF') + ' ' + (n.numDoc || ''))}${n.arquivado ? ' <span title="Arquivado na pasta da obra">📁</span>' : ''}</td>
+    <td style="white-space:nowrap">${fmtVal(n.valor)}</td>
+    <td class="${venCls}" style="white-space:nowrap">${fmtDate(n.vencimento)}</td>
+    <td style="white-space:nowrap">${motivos || '—'}</td>
+    <td class="check-cell"><button class="icon-btn edit" onclick="editNF('${e.id}','${n.id}')" title="Editar">✎</button></td>
+  </tr>`;
+}
+
+function poTabela(itens, vazio) {
+  if (!itens.length) return `<div class="po-vazio">${vazio}</div>`;
+  return `<div class="tbl-wrap"><table>
+    <thead><tr><th style="text-align:center" title="Vinculado no sistema">✓</th><th>Envio</th><th>Nº OC</th><th>Situação OC</th><th>Fase</th><th>Fornecedor</th><th>Documento</th><th>Valor</th><th>Vencimento</th><th>Atenção</th><th></th></tr></thead>
+    <tbody>${itens.map(poLinha).join('')}</tbody></table></div>`;
+}
+
+function renderPorObra() {
+  const view = document.getElementById('viewObra');
+  const obras = poDados();
+  const busca = (document.getElementById('poBusca')?.value || '').trim();
+  const nb = normA(busca);
+  if (poObraSel && !obras.some(o => o.nome === poObraSel)) poObraSel = '';
+  const lista = obras.filter(o => !nb || normA(o.nome).includes(nb));
+  const totEng = obras.reduce((s, o) => s + o.eng, 0), totVoce = obras.reduce((s, o) => s + o.voce, 0);
+  const totVenc = obras.reduce((s, o) => s + (o.cont.venc || 0), 0);
+  const cnt = (o, k) => o.cont[k] ? `<span class="po-cnt" title="${PO_MOTIVOS[k].txt}">${PO_MOTIVOS[k].ic}${o.cont[k]}</span>` : '';
+
+  const cards = lista.map(o => `
+    <div class="sum-card po-card${o.nome === poObraSel ? ' sel' : ''}${o.eng + o.voce ? '' : ' em-dia'}" data-obra="${escHtml(o.nome)}" onclick="poSelecionar(this.dataset.obra)">
+      <div class="po-nome">${escHtml(o.nome)}</div>
+      <div class="po-linha">${o.eng ? `<span class="po-eng">🏗️ ${o.eng} com a engenharia</span>` : ''}${o.voce ? `<span class="po-voce">🙋 ${o.voce} com você</span>` : ''}${o.eng + o.voce ? '' : '<span class="po-ok">✅ em dia</span>'}</div>
+      <div class="po-linha">${cnt(o, 'semOC')}${cnt(o, 'ocNeg')}${cnt(o, 'apr')}${cnt(o, 'resp')}${cnt(o, 'vinc')}${cnt(o, 'venc')}</div>
+      <div class="sub">${o.itens.length} lançamento(s) · ${fmtVal(o.total)}${o.aberto ? ` · em aberto ${fmtVal(o.aberto)}` : ''}</div>
+    </div>`).join('');
+
+  let det = '';
+  const o = obras.find(x => x.nome === poObraSel);
+  if (o) {
+    const ordem = (a, b) => (b.m.includes('resp') - a.m.includes('resp')) || (b.m.includes('venc') - a.m.includes('venc')) || String(a.e.data).localeCompare(String(b.e.data)) || String(a.n.vencimento || '9').localeCompare(String(b.n.vencimento || '9'));
+    const itens = o.itens.filter(x => !poFiltro || x.m.includes(poFiltro)).sort(ordem);
+    const eng = itens.filter(x => x.g === 'eng'), voce = itens.filter(x => x.g === 'voce'), ok = itens.filter(x => x.g === 'ok').sort((a, b) => String(b.e.data).localeCompare(String(a.e.data)));
+    const chips = Object.keys(PO_MOTIVOS).filter(k => o.cont[k]).map(k => `<button class="chip${poFiltro === k ? ' active' : ''}" onclick="poFiltrar('${k}')">${PO_MOTIVOS[k].ic} ${PO_MOTIVOS[k].txt} (${o.cont[k]})</button>`).join('');
+    det = `
+    <div class="envio-card open" id="poDetalhe" style="margin-top:14px">
+      <div class="cob-tit" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">${escHtml(o.nome)}
+        <span>${o.itens.length} lançamento(s) · total ${fmtVal(o.total)}</span>
+        <span style="margin-left:auto;display:flex;gap:6px">
+          ${o.cont.resp ? `<button class="btn sm" onclick="irParaRespostas(${escHtml(JSON.stringify(o.nome))})">💬 Ver respostas</button>` : ''}
+          <button class="btn sm" onclick="poSelecionar('')">✕ Fechar</button>
+        </span>
+      </div>
+      ${chips ? `<div style="padding:0 18px 10px;display:flex;gap:6px;flex-wrap:wrap">${chips}</div>` : ''}
+      <div class="po-sec po-sec-eng">🏗️ Com a engenharia <span>${eng.length} · ${fmtVal(eng.reduce((s, x) => s + Number(x.n.valor || 0), 0))} — Sem OC, OC negativada ou falta apropriação</span></div>
+      ${poTabela(eng, 'Nada pendente com a engenharia. 👍')}
+      <div class="po-sec po-sec-voce">🙋 Com você <span>${voce.length} · ${fmtVal(voce.reduce((s, x) => s + Number(x.n.valor || 0), 0))} — falta vincular ou o engenheiro respondeu</span></div>
+      ${poTabela(voce, 'Nada pendente com você.')}
+      <details class="po-ok-det"${poFiltro ? ' open' : ''}><summary class="po-sec">✅ Resolvidas <span>${ok.length} · vinculadas e sem pendência</span></summary>
+      ${poTabela(ok, 'Nenhuma.')}</details>
+    </div>`;
+  }
+
+  view.innerHTML = `
+  <div class="pastas-wrap">
+    <div class="cob-cards">
+      <div class="sum-card ${totEng ? 'amber' : ''}"><div class="label">Com a engenharia</div><div class="value">${totEng}</div><div class="sub">Sem OC, OC negativada, falta apropriação</div></div>
+      <div class="sum-card"><div class="label">Com você</div><div class="value">${totVoce}</div><div class="sub">falta vincular ou resposta nova</div></div>
+      <div class="sum-card ${totVenc ? 'red' : ''}"><div class="label">Vencidas / vencendo</div><div class="value">${totVenc}</div><div class="sub">ainda não resolvidas</div></div>
+      <div class="sum-card"><div class="label">Obras com pendência</div><div class="value">${obras.filter(x => x.eng + x.voce).length}<span style="font-size:13px;color:var(--text-muted);font-weight:500"> / ${obras.length}</span></div><div class="sub">clique numa obra para ver tudo dela</div></div>
+    </div>
+    <div class="search-wrap" style="max-width:340px;margin-bottom:12px">
+      <span class="search-icon">🔍</span>
+      <input type="text" id="poBusca" placeholder="Buscar obra..." value="${escHtml(busca)}" oninput="renderPorObra();const i=document.getElementById('poBusca');i.focus();i.setSelectionRange(i.value.length,i.value.length)">
+    </div>
+    ${o ? det : ''}
+    <div class="po-grid" style="margin-top:14px">${cards || '<div class="po-vazio">Nenhuma obra encontrada.</div>'}</div>
+  </div>`;
+}
+
 function showTab(t) {
-  for (const [k, view, tab] of [['envios', 'viewEnvios', 'tabEnvios'], ['pastas', 'viewPastas', 'tabPastas'], ['eng', 'viewEng', 'tabEng'], ['resp', 'viewResp', 'tabResp'], ['cob', 'viewCob', 'tabCob']]) {
+  for (const [k, view, tab] of [['envios', 'viewEnvios', 'tabEnvios'], ['obra', 'viewObra', 'tabObra'], ['pastas', 'viewPastas', 'tabPastas'], ['eng', 'viewEng', 'tabEng'], ['resp', 'viewResp', 'tabResp'], ['cob', 'viewCob', 'tabCob']]) {
     document.getElementById(view).style.display = t === k ? '' : 'none';
     document.getElementById(tab).classList.toggle('active', t === k);
   }
+  if (t === 'obra') renderPorObra();
   if (t === 'pastas') renderPastas();
   if (t === 'eng') renderEng();
   if (t === 'resp') renderResp();
